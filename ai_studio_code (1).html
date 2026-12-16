@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClassSnap Web - Custom Groups & Identity</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- React & ReactDOM -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <!-- Babel for JSX -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- PeerJS -->
+  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+</head>
+<body class="bg-black text-white h-screen overflow-hidden">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    function App() {
+      // Identity State
+      const [user, setUser] = useState(null); // { name: '', nickname: '' }
+      const [nameInput, setNameInput] = useState('');
+      const [nicknameInput, setNicknameInput] = useState('');
+
+      // Peer & Connection State
+      const [peerInstance, setPeerInstance] = useState(null);
+      const [connectedPeers, setConnectedPeers] = useState([]);
+
+      // Group & Chat State
+      const [groups, setGroups] = useState([
+        { id: 'everyone', name: '🌍 Everyone (Class Chat)', isOwner: false, creator: 'System' }
+      ]);
+      const [activeChat, setActiveChat] = useState('everyone');
+      const [newGroupName, setNewGroupName] = useState('');
+      const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
+      
+      const [messages, setMessages] = useState({}); // { [chatId]: [msgs] }
+      const [textInput, setTextInput] = useState('');
+      
+      // Camera / Snap State
+      const [showCamera, setShowCamera] = useState(false);
+      const [capturedSnap, setCapturedSnap] = useState(null);
+      const [activeSnap, setActiveSnap] = useState(null);
+      const [snapTimer, setSnapTimer] = useState(10);
+      const videoRef = useRef(null);
+      const canvasRef = useRef(null);
+
+      // Video Call & Audio Controls State
+      const [inCall, setInCall] = useState(false);
+      const [isMuted, setIsMuted] = useState(false);
+      const [isCamOff, setIsCamOff] = useState(false);
+      const [localStream, setLocalStream] = useState(null);
+      
+      const localVideoRef = useRef(null);
+      const remoteVideoRef = useRef(null);
+
+      // Initialize Profile & PeerJS after user sets Name/Nickname
+      const handleRegister = (e) => {
+        e.preventDefault();
+        if (!nameInput.trim() || !nicknameInput.trim()) return alert("Enter both Name and Nickname!");
+        
+        const cleanNickname = nicknameInput.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+        const profile = { name: nameInput.trim(), nickname: `@${cleanNickname}` };
+        setUser(profile);
+
+        // Initialize PeerJS with Nickname as ID
+        const peer = new Peer(cleanNickname);
+        peer.on('open', (id) => setPeerInstance(peer));
+        peer.on('error', (err) => alert("Error/ID taken: " + err.type));
+
+        // Handle Incoming Video Call
+        peer.on('call', (call) => {
+          if (confirm("Incoming Call! Answer?")) {
+            navigator.mediaDevices.getUserMedia({ video: true, audio: true }).then((stream) => {
+              setLocalStream(stream);
+              setInCall(true);
+              setTimeout(() => { if (localVideoRef.current) localVideoRef.current.srcObject = stream; }, 300);
+              call.answer(stream);
+              call.on('stream', (rStream) => {
+                if (remoteVideoRef.current) remoteVideoRef.current.srcObject = rStream;
+              });
+            });
+          }
+        });
+      };
+
+      // Create Custom Group (Tagged as Owner)
+      const createGroup = () => {
+        if (!newGroupName.trim()) return;
+        const newGroup = {
+          id: `group_${Date.now()}`,
+          name: `💬 ${newGroupName.trim()}`,
+          isOwner: true,
+          creator: user.name
+        };
+        setGroups([...groups, newGroup]);
+        setActiveChat(newGroup.id);
+        setNewGroupName('');
+        setShowCreateGroupModal(false);
+      };
+
+      // Toggle Mute Audio Track
+      const toggleMute = () => {
+        if (localStream) {
+          const audioTrack = localStream.getAudioTracks()[0];
+          if (audioTrack) {
+            audioTrack.enabled = !audioTrack.enabled;
+            setIsMuted(!audioTrack.enabled);
+          }
+        }
+      };
+
+      // Toggle Disable Camera Track
+      const toggleCamera = () => {
+        if (localStream) {
+          const videoTrack = localStream.getVideoTracks()[0];
+          if (videoTrack) {
+            videoTrack.enabled = !videoTrack.enabled;
+            setIsCamOff(!videoTrack.enabled);
+          }
+        }
+      };
+
+      // End Call & Cleanup Tracks
+      const endCall = () => {
+        if (localStream) {
+          localStream.getTracks().forEach(track => track.stop());
+          setLocalStream(null);
+        }
+        setInCall(false);
+        setIsMuted(false);
+        setIsCamOff(false);
+      };
+
+      // Send Message
+      const sendMessage = () => {
+        if (!textInput.trim()) return;
+        const msg = {
+          id: Date.now(),
+          type: 'text',
+          senderName: user.name,
+          senderNickname: user.nickname,
+          content: textInput,
+          isMe: true
+        };
+        setMessages(prev => ({
+          ...prev,
+          [activeChat]: [...(prev[activeChat] || []), msg]
+        }));
+        setTextInput('');
+      };
+
+      // Snap Capture Logic
+      const openCamera = () => {
+        setShowCamera(true);
+        navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => {
+          if (videoRef.current) videoRef.current.srcObject = stream;
+        });
+      };
+
+      const takeSnap = () => {
+        const video = videoRef.current;
+        const canvas = canvasRef.current;
+        if (video && canvas) {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          setCapturedSnap(canvas.toDataURL('image/png'));
+        }
+      };
+
+      const sendSnap = () => {
+        if (!capturedSnap) return;
+        const snapMsg = {
+          id: Date.now(),
+          type: 'snap',
+          senderName: user.name,
+          senderNickname: user.nickname,
+          image: capturedSnap,
+          isMe: true
+        };
+        setMessages(prev => ({
+          ...prev,
+          [activeChat]: [...(prev[activeChat] || []), snapMsg]
+        }));
+        setShowCamera(false);
+        setCapturedSnap(null);
+      };
+
+      const openSnapView = (msg) => {
+        if (msg.isMe) return;
+        setActiveSnap(msg);
+        setSnapTimer(10);
+        const countdown = setInterval(() => {
+          setSnapTimer(prev => {
+            if (prev <= 1) {
+              clearInterval(countdown);
+              setActiveSnap(null);
+              // Self destruct snap
+              setMessages(prevMsgs => ({
+                ...prevMsgs,
+                [activeChat]: prevMsgs[activeChat].filter(m => m.id !== msg.id)
+              }));
+              return 0;
+            }
+            return prev - 1;
+          });
+        }, 1000);
+      };
+
+      // STEP 1: INITIAL REGISTRATION / SETUP SCREEN
+      if (!user) {
+        return (
+          <div className="h-screen flex items-center justify-center bg-gray-950 p-4">
+            <form onSubmit={handleRegister} className="bg-gray-900 border border-gray-800 p-8 rounded-3xl max-w-md w-full text-center shadow-2xl">
+              <span className="text-5xl block mb-2">👻</span>
+              <h2 className="text-2xl font-bold text-yellow-400 mb-1">Welcome to ClassSnap</h2>
+              <p className="text-xs text-gray-400 mb-6">Create your profile to join your classmates</p>
+              
+              <div className="space-y-4 text-left">
+                <div>
+                  <label className="text-xs font-bold text-gray-400 uppercase">Your Full Name</label>
+                  <input 
+                    type="text" 
+                    placeholder="e.g. Alex Smith"
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-sm mt-1 focus:outline-none focus:border-yellow-400"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-gray-400 uppercase">Nickname / Username ID</label>
+                  <input 
+                    type="text" 
+                    placeholder="e.g. alex_smith22"
+                    value={nicknameInput}
+                    onChange={(e) => setNicknameInput(e.target.value)}
+                    className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-sm mt-1 focus:outline-none focus:border-yellow-400"
+                    required
+                  />
+                </div>
+              </div>
+
+              <button type="submit" className="w-full bg-yellow-400 text-black font-bold py-3 rounded-xl mt-6 hover:bg-yellow-300">
+                Enter ClassSnap 🚀
+              </button>
+            </form>
+          </div>
+        );
+      }
+
+      // MAIN APP DASHBOARD
+      const currentGroup = groups.find(g => g.id === activeChat);
+      const chatMessages = messages[activeChat] || [];
+
+      return (
+        <div className="flex h-screen w-screen bg-gray-950 text-white">
+          
+          {/* LEFT SIDEBAR */}
+          <div className="w-80 border-r border-gray-800 bg-gray-900 flex flex-col">
+            {/* User Profile Header */}
+            <div className="p-4 border-b border-gray-800 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-yellow-400 text-black flex items-center justify-center font-bold text-lg">
+                  {user.name.charAt(0)}
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm leading-tight">{user.name}</h3>
+                  <p className="text-xs text-yellow-400 font-mono">{user.nickname}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Groups Header & Add Group Button */}
+            <div className="p-4 border-b border-gray-800/50 flex justify-between items-center">
+              <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">Group Chats</span>
+              <button 
+                onClick={() => setShowCreateGroupModal(true)}
+                className="bg-gray-800 hover:bg-gray-700 text-yellow-400 px-3 py-1 rounded-lg text-xs font-bold border border-gray-700"
+              >
+                + Create Group
+              </button>
+            </div>
+
+            {/* Groups List */}
+            <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              {groups.map((group) => (
+                <div 
+                  key={group.id}
+                  onClick={() => setActiveChat(group.id)}
+                  className={`p-3 rounded-2xl cursor-pointer flex justify-between items-center transition ${
+                    activeChat === group.id ? 'bg-gray-800 border border-yellow-400/40' : 'hover:bg-gray-800/50'
+                  }`}
+                >
+                  <div>
+                    <h4 className="font-semibold text-sm">{group.name}</h4>
+                    <p className="text-[10px] text-gray-400">
+                      {group.isOwner ? '👑 Created by You' : `By ${group.creator}`}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* CHAT AREA */}
+          <div className="flex-1 flex flex-col bg-black">
+            {/* Top Bar */}
+            <div className="h-16 border-b border-gray-800 px-6 flex justify-between items-center bg-gray-900/50">
+              <div>
+                <h3 className="font-bold text-base">{currentGroup?.name}</h3>
+                <p className="text-xs text-gray-400">{currentGroup?.isOwner ? 'You are the owner of this group' : 'Class Chat'}</p>
+              </div>
+
+              <div className="flex gap-3">
+                <button 
+                  onClick={openCamera}
+                  className="bg-yellow-400 text-black px-4 py-2 rounded-full font-bold text-sm flex items-center gap-2 hover:bg-yellow-300"
+                >
+                  📸 Take Snap
+                </button>
+              </div>
+            </div>
+
+            {/* Message Feed */}
+            <div className="flex-1 p-6 overflow-y-auto space-y-4">
+              {chatMessages.length === 0 && (
+                <div className="h-full flex flex-col items-center justify-center text-gray-600">
+                  <span className="text-5xl mb-2">👻</span>
+                  <p>Welcome to {currentGroup?.name}! Send a snap or message.</p>
+                </div>
+              )}
+              {chatMessages.map((msg) => (
+                <div key={msg.id} className={`flex flex-col ${msg.isMe ? 'items-end' : 'items-start'}`}>
+                  <span className="text-[10px] text-gray-400 mb-1 px-1">
+                    {msg.senderName} ({msg.senderNickname})
+                  </span>
+                  {msg.type === 'text' ? (
+                    <div className={`max-w-xs px-4 py-2 rounded-2xl text-sm ${msg.isMe ? 'bg-blue-600 text-white' : 'bg-gray-800 text-white'}`}>
+                      {msg.content}
+                    </div>
+                  ) : (
+                    <div 
+                      onClick={() => openSnapView(msg)}
+                      className={`cursor-pointer flex items-center gap-3 p-3 rounded-2xl border ${
+                        msg.isMe ? 'bg-gray-900 border-gray-800' : 'bg-red-500/20 border-red-500 hover:bg-red-500/30'
+                      }`}
+                    >
+                      <span className="text-2xl">🔥</span>
+                      <div>
+                        <p className="text-xs font-bold text-red-400">
+                          {msg.isMe ? 'Snap Sent' : 'New Snap (Tap to View)'}
+                        </p>
+                        <p className="text-[10px] text-gray-400">Self-destructs in 10s</p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {/* Input Bar */}
+            <div className="p-4 border-t border-gray-800 bg-gray-900/50 flex gap-3">
+              <input 
+                type="text" 
+                placeholder={`Message ${currentGroup?.name}...`}
+                value={textInput}
+                onChange={(e) => setTextInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
+                className="flex-1 bg-gray-800 border border-gray-700 rounded-full px-5 py-3 text-sm text-white focus:outline-none focus:border-yellow-400"
+              />
+              <button 
+                onClick={sendMessage}
+                className="bg-yellow-400 text-black px-6 py-3 rounded-full font-bold text-sm hover:bg-yellow-300"
+              >
+                Send
+              </button>
+            </div>
+          </div>
+
+          {/* MODAL: CREATE CUSTOM GROUP */}
+          {showCreateGroupModal && (
+            <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50">
+              <div className="bg-gray-900 border border-gray-800 p-6 rounded-3xl max-w-sm w-full">
+                <h3 className="text-lg font-bold text-yellow-400 mb-2">Create Custom Group</h3>
+                <p className="text-xs text-gray-400 mb-4">You will be designated as the creator/owner of this group.</p>
+                <input 
+                  type="text" 
+                  placeholder="Group Name (e.g. Math Homework Squad)"
+                  value={newGroupName}
+                  onChange={(e) => setNewGroupName(e.target.value)}
+                  className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-sm mb-4 focus:outline-none focus:border-yellow-400"
+                />
+                <div className="flex gap-2">
+                  <button 
+                    onClick={() => setShowCreateGroupModal(false)}
+                    className="flex-1 bg-gray-800 text-white font-bold py-2 rounded-xl text-sm"
+                  >
+                    Cancel
+                  </button>
+                  <button 
+                    onClick={createGroup}
+                    className="flex-1 bg-yellow-400 text-black font-bold py-2 rounded-xl text-sm hover:bg-yellow-300"
+                  >
+                    Create Group
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* MODAL: CAMERA & SNAP PREVIEW */}
+          {showCamera && (
+            <div className="fixed inset-0 bg-black/90 flex flex-col items-center justify-center z-50 p-4">
+              <div className="relative max-w-lg w-full bg-gray-900 rounded-3xl p-4 border border-gray-800 flex flex-col items-center">
+                <button 
+                  onClick={() => { setShowCamera(false); setCapturedSnap(null); }}
+                  className="absolute top-4 right-4 text-gray-400 hover:text-white text-xl font-bold"
+                >
+                  ✕
+                </button>
+                <h3 className="text-lg font-bold text-yellow-400 mb-4">📸 ClassSnap Camera</h3>
+
+                {!capturedSnap ? (
+                  <div className="relative w-full flex flex-col items-center">
+                    <video ref={videoRef} autoPlay playsInline className="w-full h-80 object-cover rounded-2xl bg-black" />
+                    <button 
+                      onClick={takeSnap}
+                      className="mt-4 bg-white text-black font-bold p-4 rounded-full border-4 border-yellow-400 hover:scale-105 transition"
+                    >
+                      📷 SNAP
+                    </button>
+                  </div>
+                ) : (
+                  <div className="w-full flex flex-col items-center">
+                    <img src={capturedSnap} className="w-full h-80 object-cover rounded-2xl border-2 border-yellow-400" />
+                    <div className="flex gap-4 mt-4 w-full">
+                      <button 
+                        onClick={() => setCapturedSnap(null)}
+                        className="flex-1 bg-gray-800 py-3 rounded-xl font-bold text-sm"
+                      >
+                        Retake
+                      </button>
+                      <button 
+                        onClick={sendSnap}
+                        className="flex-1 bg-yellow-400 text-black py-3 rounded-xl font-bold text-sm hover:bg-yellow-300"
+                      >
+                        Send Snap 🔥
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <canvas ref={canvasRef} className="hidden" />
+              </div>
+            </div>
+          )}
+
+          {/* MODAL: DISAPPEARING SNAP VIEWER */}
+          {activeSnap && (
+            <div className="fixed inset-0 bg-black z-50 flex flex-col items-center justify-center">
+              <div className="absolute top-6 right-6 bg-red-600 text-white w-12 h-12 rounded-full flex items-center justify-center font-bold text-xl border-2 border-white animate-pulse">
+                {snapTimer}
+              </div>
+              <img src={activeSnap.image} className="max-h-[85vh] max-w-full rounded-2xl border-4 border-yellow-400" />
+            </div>
+          )}
+
+          {/* MODAL: CALL WITH MUTE & DISABLE CAM CONTROLS */}
+          {inCall && (
+            <div className="fixed inset-0 bg-black/95 z-50 flex flex-col items-center justify-center p-6">
+              <div className="relative w-full max-w-4xl h-[65vh] bg-gray-900 rounded-3xl overflow-hidden border border-gray-800 flex">
+                <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-cover bg-gray-950" />
+                <video ref={localVideoRef} autoPlay playsInline muted className="absolute bottom-4 right-4 w-48 h-36 object-cover rounded-2xl border-2 border-yellow-400 bg-black" />
+              </div>
+
+              {/* Call Controls Bar */}
+              <div className="mt-6 flex items-center gap-4 bg-gray-900 px-6 py-3 rounded-full border border-gray-800">
+                <button 
+                  onClick={toggleMute}
+                  className={`px-4 py-2 rounded-full text-xs font-bold transition ${isMuted ? 'bg-red-600 text-white' : 'bg-gray-800 text-white hover:bg-gray-700'}`}
+                >
+                  {isMuted ? '🎙️ Unmute Mic' : '🎙️ Mute Mic'}
+                </button>
+                <button 
+                  onClick={toggleCamera}
+                  className={`px-4 py-2 rounded-full text-xs font-bold transition ${isCamOff ? 'bg-red-600 text-white' : 'bg-gray-800 text-white hover:bg-gray-700'}`}
+                >
+                  {isCamOff ? '📹 Enable Cam' : '📹 Disable Cam'}
+                </button>
+                <button 
+                  onClick={endCall}
+                  className="bg-red-600 text-white px-6 py-2 rounded-full text-xs font-bold hover:bg-red-500"
+                >
+                  End Call 📞
+                </button>
+              </div>
+            </div>
+          )}
+
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
